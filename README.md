@@ -35,7 +35,7 @@ a three-stage approach:
 
 For our model `impresso_ft`, we selected and trained specifically on items where
 the original language was different from the predicted languages, and on
-multilingual newspapers from Luxembourg (roughly 2000 content items).
+multilingual newspapers from Luxembourg (5,313 content items).
 
 Following these steps, you can produce the language identification JSON files
 underlying the Impresso interface and the downstream processing.
@@ -225,7 +225,7 @@ The pipeline uses several language identification systems, each with different s
   **Note: Available but not used by default due to lack of Luxembourgish support**
 - **`wp_ft`** - Wikipedia FastText model trained on Wikipedia articles (supports 176 languages including Luxembourgish):  
   [https://fasttext.cc/docs/en/language-identification.html](https://fasttext.cc/docs/en/language-identification.html)
-- **`impresso_ft`** - Custom FastText model trained specifically on ~2000 historical newspaper content items from the Impresso collection where original language metadata differed from other LID predictions (recognizes exactly `fr/de/lb/en/it`)
+- **`impresso_ft`** - Custom FastText model trained specifically on 5,313 historical newspaper content items from the Impresso collection where original language metadata differed from other LID predictions (recognizes exactly `fr/de/lb/en/it`)
 - **`impresso_langident_pipeline`** - Impresso-specific pipeline that combines multiple approaches, from the impresso-pipelines package
 - **`lingua`** - Rule-based language detector using n-gram frequency statistics (supports 75 languages, but not Luxembourgish, which it mostly labels as German):  
   [https://github.com/pemistahl/lingua-py](https://github.com/pemistahl/lingua-py)
