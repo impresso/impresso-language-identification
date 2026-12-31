@@ -189,7 +189,9 @@ class ImpressoLanguageIdentifierEnsemble:
         self.exclude_lb: Set[str] = set(exclude_lb or [])
         self.image_captions: bool = image_captions
         self.orig_lg_fallback: bool = orig_lg_fallback
-        self.zxx_threshold: Optional[float] = zxx_threshold
+        self.zxx_threshold: Optional[float] = (
+            zxx_threshold if zxx_threshold is not None and zxx_threshold > 0 else None
+        )
 
         self.schema: Optional[Dict[str, Any]] = None
         self.schema_validator: Optional[Draft6Validator] = None
@@ -1221,13 +1223,12 @@ def main() -> None:
 
     parser.add_argument(
         "--zxx-threshold",
-        default=None,
+        default=0.85,
         type=float,
         metavar="P",
         help=(
-            "If set (e.g. 0.85), emit lg='zxx' when a LID system predicts zxx with "
-            "probability >= P. When unset (default), zxx abstains from language voting "
-            "to keep compatibility with downstream consumers."
+            "Emit lg='zxx' when a LID system predicts zxx with probability >= P "
+            "(default: %(default)s). Set to 0 to disable (zxx abstains from language voting)."
         ),
     )
 
