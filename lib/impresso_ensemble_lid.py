@@ -161,6 +161,7 @@ class ImpressoLanguageIdentifierEnsemble:
         exclude_lb: Optional[Set[str]] = None,
         image_captions: bool = False,
         orig_lg_fallback: bool = False,
+        zxx_threshold: Optional[float] = None,
     ) -> None:
 
         self.git_describe: str = git_describe
@@ -188,6 +189,7 @@ class ImpressoLanguageIdentifierEnsemble:
         self.exclude_lb: Set[str] = set(exclude_lb or [])
         self.image_captions: bool = image_captions
         self.orig_lg_fallback: bool = orig_lg_fallback
+        self.zxx_threshold: Optional[float] = zxx_threshold
 
         self.schema: Optional[Dict[str, Any]] = None
         self.schema_validator: Optional[Draft6Validator] = None
@@ -442,6 +444,16 @@ class ImpressoLanguageIdentifierEnsemble:
                         lang,
                         prob,
                     )
+
+                    # zxx ("no linguistic content") abstains from language voting
+                    if lang == "zxx":
+                        log.debug(
+                            "Content item %s: %s prediction of zxx abstains from"
+                            " language voting",
+                            content_item["id"],
+                            lid,
+                        )
+                        continue
 
                     # Filter predictions based on admissible languages
                     if (
@@ -704,6 +716,30 @@ class ImpressoLanguageIdentifierEnsemble:
 
         # rule 2
         all_lid_preds: LidPredictionMap = self.get_best_lid(content_item)
+
+        # Optional short-circuit for zxx ("no linguistic content") when enabled;
+        # otherwise zxx abstains from language voting to preserve compatibility.
+        if self.zxx_threshold is not None:
+            for lid, pred in all_lid_preds.items():
+                if (
+                    pred["lang"] == "zxx"
+                    and float(pred["prob"]) >= self.zxx_threshold
+                ):
+                    log.debug(
+                        "Content item %s: %s predicted zxx (prob=%s >= %s)",
+                        content_item["id"],
+                        lid,
+                        pred["prob"],
+                        self.zxx_threshold,
+                    )
+                    content_item["lg"] = "zxx"
+                    content_item["lg_decision"] = "zxx-threshold"
+                    self.ensure_jq_fields(content_item)
+                    return content_item
+
+        all_lid_preds = {
+            lid: pred for lid, pred in all_lid_preds.items() if pred["lang"] != "zxx"
+        }
         all_lid_languages: Set[str] = {pred["lang"] for pred in all_lid_preds.values()}
 
         log.debug(
@@ -1183,6 +1219,18 @@ def main() -> None:
         ),
     )
 
+    parser.add_argument(
+        "--zxx-threshold",
+        default=None,
+        type=float,
+        metavar="P",
+        help=(
+            "If set (e.g. 0.85), emit lg='zxx' when a LID system predicts zxx with "
+            "probability >= P. When unset (default), zxx abstains from language voting "
+            "to keep compatibility with downstream consumers."
+        ),
+    )
+
     arguments = parser.parse_args()
 
     setup_logging(arguments.log_level, arguments.log_file, logger=log)
@@ -1209,6 +1257,7 @@ def main() -> None:
             exclude_lb=set(arguments.exclude_lb),
             image_captions=arguments.image_captions,
             orig_lg_fallback=arguments.orig_lg_fallback,
+            zxx_threshold=arguments.zxx_threshold,
         )
         ensemble.run()
     except Exception as e:
