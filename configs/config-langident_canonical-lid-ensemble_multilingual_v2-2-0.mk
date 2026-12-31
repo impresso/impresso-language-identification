@@ -8,8 +8,9 @@ CANONICAL_INPUT_KIND ?= auto
 
 # Requires `make setup` / cached HF model if active; unset on first run on glados to download v2.0.0.
 LANGIDENT_LOCAL_FILES_ONLY_OPTION ?=
-NEWSPAPER_JOBS ?= 4
-PARALLEL_DELAY ?= 10
+# Leave COLLECTION_JOBS, NEWSPAPER_JOBS, and MAX_LOAD unset so cookbook/main_targets.mk
+# auto-detects NPROC on glados and uses all available CPU cores.
+PARALLEL_DELAY ?= 1
 
 # Read from production canonical bucket; write to staging processed bucket by default
 # so standalone silver-standard runs stay separate from production langidentocrqa outputs.
