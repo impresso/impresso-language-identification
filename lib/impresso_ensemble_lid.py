@@ -184,6 +184,8 @@ class ImpressoLanguageIdentifierEnsemble:
         dominant_language_threshold: Optional[float] = None,
         exclude_lb: Optional[Set[str]] = None,
         image_captions: bool = False,
+        orig_lg_fallback: bool = False,
+        zxx_threshold: Optional[float] = None,
         regular_languages: Optional[Set[str]] = None,
         verified_rare_languages: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
@@ -212,6 +214,10 @@ class ImpressoLanguageIdentifierEnsemble:
         self.dominant_language_threshold: float = dominant_language_threshold or 0.90
         self.exclude_lb: Set[str] = set(exclude_lb or [])
         self.image_captions: bool = image_captions
+        self.orig_lg_fallback: bool = orig_lg_fallback
+        self.zxx_threshold: Optional[float] = (
+            zxx_threshold if zxx_threshold is not None and zxx_threshold > 0 else None
+        )
         self.regular_languages: Set[str] = set(regular_languages or [])
         self.verified_rare_languages: List[Dict[str, Any]] = (
             verified_rare_languages or []
@@ -387,6 +393,38 @@ class ImpressoLanguageIdentifierEnsemble:
             return None
         return lang, float(orig_lg[0]["prob"])
 
+    def is_lb_excluded(self) -> bool:
+        """Return whether Luxembourgish votes are excluded for the input file."""
+        return any(
+            fnmatch.fnmatch(self.infile, f"*{pattern}*") for pattern in self.exclude_lb
+        )
+
+    def get_orig_lg_fallback(
+        self, content_item: Dict[str, Any]
+    ) -> Optional[Tuple[str, float]]:
+        """Return the trusted original language of an item without any predictions.
+
+        The confidence threshold applies to the newspaper (already checked by the
+        orig_lg trust check) and to the support of the specific language.
+
+        :param Dict[str, Any] content_item: Content item after the orig_lg trust check.
+        :return: Language and its support, or None if it cannot be used.
+        :rtype: Optional[Tuple[str, float]]
+        """
+        orig_lg = content_item.get("orig_lg")
+        if not self.orig_lg_fallback or not orig_lg:
+            return None
+        lang, support = orig_lg[0]["lang"], float(orig_lg[0]["prob"])
+        if support < self.threshold_confidence_orig_lg:
+            return None
+        if self.admissible_languages is not None and (
+            lang not in self.admissible_languages
+        ):
+            return None
+        if lang == "lb" and self.is_lb_excluded():
+            return None
+        return lang, support
+
     def get_votes(self, content_item: Dict[str, Any]) -> Dict[str, float]:
         """Return dictionary with weighted votes per language.
 
@@ -439,16 +477,23 @@ class ImpressoLanguageIdentifierEnsemble:
                         prob,
                     )
 
+                    # zxx ("no linguistic content") abstains from language voting
+                    if lang == "zxx":
+                        log.debug(
+                            "Content item %s: %s prediction of zxx abstains from"
+                            " language voting",
+                            content_item["id"],
+                            lid,
+                        )
+                        continue
+
                     # Filter predictions based on admissible languages
                     if (
                         self.admissible_languages is None
                         or lang in self.admissible_languages
                     ):
                         # Check if this file path should exclude lb language
-                        if lang == "lb" and any(
-                            fnmatch.fnmatch(self.infile, f"*{pattern}*")
-                            for pattern in self.exclude_lb
-                        ):
+                        if lang == "lb" and self.is_lb_excluded():
                             log.debug(
                                 "Content item %s: %s prediction of %s excluded due to"
                                 " file path matching exclude_lb pattern",
@@ -739,6 +784,30 @@ class ImpressoLanguageIdentifierEnsemble:
 
         # rule 2
         all_lid_preds: LidPredictionMap = self.get_best_lid(content_item)
+
+        # Optional short-circuit for zxx ("no linguistic content") when enabled;
+        # otherwise zxx abstains from language voting to preserve compatibility.
+        if self.zxx_threshold is not None:
+            for lid, pred in all_lid_preds.items():
+                if (
+                    pred["lang"] == "zxx"
+                    and float(pred["prob"]) >= self.zxx_threshold
+                ):
+                    log.debug(
+                        "Content item %s: %s predicted zxx (prob=%s >= %s)",
+                        content_item["id"],
+                        lid,
+                        pred["prob"],
+                        self.zxx_threshold,
+                    )
+                    content_item["lg"] = "zxx"
+                    content_item["lg_decision"] = "zxx-threshold"
+                    self.ensure_jq_fields(content_item)
+                    return content_item
+
+        all_lid_preds = {
+            lid: pred for lid, pred in all_lid_preds.items() if pred["lang"] != "zxx"
+        }
         all_lid_languages: Set[str] = {pred["lang"] for pred in all_lid_preds.values()}
 
         log.debug(
@@ -758,6 +827,15 @@ class ImpressoLanguageIdentifierEnsemble:
             orig_lg_vote = self.get_orig_lg_vote(content_item)
             if orig_lg_vote and orig_lg_vote[1] >= self.minimal_voting_score:
                 lang, score = orig_lg_vote
+                content_item["votes"] = [{"lang": lang, "vote": round(score, 3)}]
+                content_item["lg"] = lang
+                content_item["lg_decision"] = "voting"
+                return content_item
+
+            # The schema has no separate decision code: the original language is the
+            # only vote
+            if fallback := self.get_orig_lg_fallback(content_item):
+                lang, score = fallback
                 content_item["votes"] = [{"lang": lang, "vote": round(score, 3)}]
                 content_item["lg"] = lang
                 content_item["lg_decision"] = "voting"
@@ -1199,6 +1277,27 @@ def main() -> None:
     )
 
     parser.add_argument(
+        "--orig-lg-fallback",
+        action="store_true",
+        help=(
+            "Use the original language instead of the dominant language for content"
+            " items without any LID prediction (e.g. short texts), if its support"
+            " reaches --threshold_confidence_orig_lg for the newspaper and the"
+            " language. Off by default to keep the behavior of older configurations."
+        ),
+    )
+
+    parser.add_argument(
+        "--zxx-threshold",
+        default=0.85,
+        type=float,
+        metavar="P",
+        help=(
+            "Emit lg='zxx' when a LID system predicts zxx with probability >= P "
+            "(default: %(default)s). Set to 0 to disable (zxx abstains from language voting)."
+        ),
+    )
+    parser.add_argument(
         "--regular-languages",
         nargs="+",
         default=None,
@@ -1242,6 +1341,8 @@ def main() -> None:
             dominant_language_threshold=arguments.dominant_language_threshold,
             exclude_lb=set(arguments.exclude_lb),
             image_captions=arguments.image_captions,
+            orig_lg_fallback=arguments.orig_lg_fallback,
+            zxx_threshold=arguments.zxx_threshold,
             regular_languages=arguments.regular_languages,
             verified_rare_languages=(
                 read_verified_rare_languages(arguments.verified_rare_languages)

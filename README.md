@@ -35,7 +35,7 @@ a three-stage approach:
 
 For our model `impresso_ft`, we selected and trained specifically on items where
 the original language was different from the predicted languages, and on
-multilingual newspapers from Luxembourg (roughly 2000 content items).
+multilingual newspapers from Luxembourg (5,313 content items).
 
 Following these steps, you can produce the language identification JSON files
 underlying the Impresso interface and the downstream processing.
@@ -66,20 +66,25 @@ brew install git git-lfs make coreutils parallel jq
 ```sh
 git clone --recursive https://github.com/impresso/impresso-language-identification-cookbook.git
 cd impresso-language-identification-cookbook
-python3.11 -mpip install pipenv
-PIPENV_VENV_IN_PROJECT=enabled python3.11 -mpipenv install
-python3.11 -mpipenv shell
+make setup-venv-uv
+make check-python-env
+```
+
+To regenerate `uv.lock` and `requirements.txt` after editing `pyproject.toml`:
+
+```sh
+make update-pip-requirements-file
 ```
 
 ### Offline tests
 
-Install the locked development dependencies and run the repository tests
-with GNU Make. The tests use temporary files and simulated S3 responses.
+Install the locked development dependencies with `uv` and run the repository
+tests with GNU Make. The tests use temporary files and simulated S3 responses.
 They require no credentials or model downloads.
 
 ```sh
-pipenv sync --dev
-pipenv run make test
+uv sync
+make test
 ```
 
 ### Configuration
@@ -220,9 +225,9 @@ The pipeline uses several language identification systems, each with different s
   **Note: Available but not used by default due to lack of Luxembourgish support**
 - **`wp_ft`** - Wikipedia FastText model trained on Wikipedia articles (supports 176 languages including Luxembourgish):  
   [https://fasttext.cc/docs/en/language-identification.html](https://fasttext.cc/docs/en/language-identification.html)
-- **`impresso_ft`** - Custom FastText model trained specifically on ~2000 historical newspaper content items from the Impresso collection where original language metadata differed from other LID predictions (recognizes exactly `fr/de/lb/en/it`)
+- **`impresso_ft`** - Custom FastText model trained specifically on 5,313 historical newspaper content items from the Impresso collection where original language metadata differed from other LID predictions (recognizes exactly `fr/de/lb/en/it`)
 - **`impresso_langident_pipeline`** - Impresso-specific pipeline that combines multiple approaches, from the impresso-pipelines package
-- **`lingua`** - Rule-based language detector using n-gram frequency statistics (supports 75 languages including Luxembourgish):  
+- **`lingua`** - Rule-based language detector using n-gram frequency statistics (supports 75 languages, but not Luxembourgish, which it mostly labels as German):  
   [https://github.com/pemistahl/lingua-py](https://github.com/pemistahl/lingua-py)
 
 ### Why Multiple Systems?
@@ -307,9 +312,16 @@ The Ensemble stage makes final language decisions by combining:
 
 **Decision rules**:
 
-- If the overall support for the original language is below 75%, we ignore it
-  completely. Otherwise, the original language is treated the same way as any
-  other LID system.
+- If the overall support for the original language is not above 75%, we ignore it
+  completely. Otherwise, it only counts as a vote for image captions
+  (`--image-captions`), and as a fallback for items without predictions
+  (`--orig-lg-fallback`). Both options are off by default.
+
+- If no LID system made a prediction, typically because the text is too short, we
+  choose the dominant language of the newspaper. Decision code:
+  `dominant-by-lowvote`. With `--orig-lg-fallback`, we choose the original
+  language instead if its support is at least 75% for that language too. Decision
+  code: `voting`, with the original language as the only vote.
 
 - If all LID systems agree unequivocally, we choose this language. In practice,
   this rule only applies to the languages `de`, `fr`, `en` and `it` due to the
@@ -362,6 +374,25 @@ To aggregate diagnostics across all newspapers:
 ```sh
 make aggregate-langident
 ```
+
+## Evaluation
+
+Compare the final decisions of a run with the manually labeled content items in
+`test/ground-truth/all.jsonl`:
+
+```sh
+make evaluate CFG=configs/config-langidentocrqa_canonical-lid-ensemble_multilingual_v2-0-2.mk
+
+# Evaluate another run or a local directory, and save the scores and the wrong items
+make evaluate EVALUATE_RUN_PATH=s3://BUCKET/langident/RUN_ID \
+    EVALUATE_OPTIONS="--json scores.json --errors errors.tsv"
+```
+
+The target only reads the run. It reports accuracy, precision, recall and F1 per
+language, and the most frequent errors. Labeled items that are not in the run are
+counted separately and do not affect the scores. Almost all labels are German,
+French or Luxembourgish, mostly from newspapers from Luxembourg, so the scores say
+little about other languages and collections.
 
 ## Parallelization
 
@@ -439,9 +470,9 @@ to check the endpoint on a disposable test prefix before processing a year.
 
 ```sh
 git submodule update --init --recursive
-pipenv sync
-pipenv run python -m pip check
-pipenv run python -m impresso_cookbook.manage_s3_wip ready --help
+make sync-venv-uv
+make check-python-env
+.venv/bin/python -m impresso_cookbook.manage_s3_wip ready --help
 ```
 
 Each output has an S3 `.wip` marker. Stage 1 locks a year of predictions.
