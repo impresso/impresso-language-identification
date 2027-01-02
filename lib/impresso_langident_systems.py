@@ -240,6 +240,45 @@ def fasttext_lid(
     return result
 
 
+# Commit tagged v1.0.0 in impresso-project/language-identifier. A commit hash, unlike
+# a tag, is also found in caches that were filled from another revision name.
+LANGIDENT_REVISION = "48df7e6221b225a5e1bafbfc0a555119c9cce866"
+
+
+def get_content_item_id(item: dict) -> Optional[str]:
+    """Return the content item ID: ``ci_id`` (Impresso 2 schemas) or ``id``.
+
+    :param dict item: Rebuilt content item or metadata from an issue file
+    :return: The ID, or None if the item has none
+    """
+    return item.get("ci_id") or item.get("id")
+
+
+def original_language(item: dict) -> Optional[str]:
+    """Return the language given by the data provider.
+
+    Consolidated items keep it in ``lg_original``, also if it is unknown (None).
+    Their ``lg`` is the result of an earlier language identification.
+
+    :param dict item: Rebuilt content item or metadata from an issue file
+    :return: Language code, or None if unknown
+    """
+    return item["lg_original"] if "lg_original" in item else item.get("lg")
+
+
+def normalize_rebuilt_item(item: dict) -> dict:
+    """Set ``id`` and ``lg`` of a rebuilt item of any schema version.
+
+    :param dict item: Content item as read from a rebuilt file
+    :return: The item with its ID in ``id`` and the original language in ``lg``
+    :raises ValueError: If the item has no ID
+    """
+    item_id = get_content_item_id(item)
+    if not item_id:
+        raise ValueError(f"Rebuilt item without ci_id or id. Fields: {sorted(item)}")
+    return {**item, "id": item_id, "lg": original_language(item)}
+
+
 class ImpressoLanguageIdentifierSystems(object):
     """Apply multiple language identification systems to content items.
 
@@ -264,6 +303,8 @@ class ImpressoLanguageIdentifierSystems(object):
         ocrqa: bool = False,
         ocrqa_repo: str = None,
         ocrqa_version: str = "main",
+        langident_repo: str = None,
+        langident_revision: str = LANGIDENT_REVISION,
         local_files_only: bool = False,
         canonical_input_kind: str = "pages",
         image_captions: bool = False,
@@ -280,6 +321,8 @@ class ImpressoLanguageIdentifierSystems(object):
         self.ocrqa: bool = ocrqa
         self.ocrqa_repo: str = ocrqa_repo
         self.ocrqa_version: str = ocrqa_version
+        self.langident_repo: str = langident_repo
+        self.langident_revision: str = langident_revision
         self.local_files_only: bool = local_files_only
         self.canonical_input_kind: str = canonical_input_kind
         self.image_captions: bool = image_captions
@@ -408,8 +451,15 @@ class ImpressoLanguageIdentifierSystems(object):
             )
 
     def _langident_pipeline_kwargs(self) -> dict:
-        """Build constructor kwargs for the impresso langident pipeline."""
+        """Build constructor kwargs for the impresso langident pipeline.
+
+        Without a revision, the pipeline would load the newest model on main.
+        """
         kwargs = {}
+        if self.langident_repo is not None:
+            kwargs["repo_id"] = self.langident_repo
+        if self.langident_revision is not None:
+            kwargs["revision"] = self.langident_revision
         if self.local_files_only:
             kwargs["local_files_only"] = True
         return kwargs
@@ -1318,16 +1368,16 @@ class ImpressoLanguageIdentifierSystems(object):
                     for content_item in issue_data["i"]:
                         if "m" in content_item:
                             metadata = content_item["m"]
-                            content_item_id = metadata.get("id")
-                            if content_item_id:
-                                orig_lg = metadata.get("lg")
+                            item_id = get_content_item_id(metadata)
+                            if item_id:
+                                orig_lg = original_language(metadata)
                                 log.debug(
                                     "Read orig_lg from issue metadata: "
                                     "content_item_id=%s orig_lg=%s",
-                                    content_item_id,
+                                    item_id,
                                     orig_lg,
                                 )
-                                content_item_metadata[content_item_id] = {
+                                content_item_metadata[item_id] = {
                                     "orig_lg": orig_lg,
                                     "tp": metadata.get("tp", "article"),
                                     "title": metadata.get("t"),
@@ -1503,7 +1553,7 @@ class ImpressoLanguageIdentifierSystems(object):
             ) as reader:
                 for line in reader:
                     if line.strip():
-                        yield json.loads(line)
+                        yield normalize_rebuilt_item(json.loads(line))
 
 
 def main():
@@ -1695,6 +1745,25 @@ def main():
         ),
     )
     parser.add_argument(
+        "--langident-repo",
+        type=str,
+        default=None,
+        help=(
+            "Hugging Face repository ID of the impresso_langident_pipeline model. If"
+            " not specified, uses the default repository from LangIdentPipeline"
+        ),
+    )
+    parser.add_argument(
+        "--langident-revision",
+        type=str,
+        default=LANGIDENT_REVISION,
+        help=(
+            "Repository revision (branch, tag, or commit hash) of the"
+            " impresso_langident_pipeline model. With 'main', the newest published"
+            " model is used (default: %(default)s, i.e. v1.0.0)"
+        ),
+    )
+    parser.add_argument(
         "--local-files-only",
         action="store_true",
         help=(
@@ -1741,6 +1810,8 @@ def main():
             ocrqa=arguments.ocrqa,
             ocrqa_repo=arguments.ocrqa_repo,
             ocrqa_version=arguments.ocrqa_version,
+            langident_repo=arguments.langident_repo,
+            langident_revision=arguments.langident_revision,
             local_files_only=arguments.local_files_only,
             canonical_input_kind=arguments.canonical_input_kind,
             image_captions=arguments.image_captions,
